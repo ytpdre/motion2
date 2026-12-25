@@ -106,8 +106,46 @@ internal static class Program
                     if (ex0 is USkeletalMesh sm0) meshExports.Add(sm0);
                     else if (ex0 is UMorphTarget mu0) allMorphs.Add(mu0);
                 }
-                foreach (var mesh in meshExports)
+                var packAssign = new List<UMorphTarget>[meshExports.Count];
+                var packBufLen = new int[meshExports.Count];
+                for (var mi0 = 0; mi0 < meshExports.Count; mi0++)
                 {
+                    packAssign[mi0] = new List<UMorphTarget>();
+                    var lc0 = meshExports[mi0].LODModels?.Length ?? 0;
+                    for (var li0 = 0; li0 < lc0; li0++)
+                    {
+                        var bl = meshExports[mi0].LODModels?[li0]?.MorphTargetVertexInfoBuffers?.BatchesPerMorph?.Length ?? 0;
+                        if (bl > packBufLen[mi0]) packBufLen[mi0] = bl;
+                    }
+                }
+                var orphan = new List<UMorphTarget>();
+                foreach (var am in allMorphs)
+                {
+                    var nbv = 0;
+                    try { var pl = am.MorphLODModels; if (pl != null && pl.Length > 0) nbv = pl[0]?.NumBaseMeshVerts ?? 0; } catch { }
+                    var hits = new List<int>();
+                    for (var i0 = 0; i0 < meshExports.Count; i0++)
+                    {
+                        var lv0 = meshExports[i0].LODModels?.Select(x => x?.NumVertices ?? 0).ToArray() ?? Array.Empty<int>();
+                        if (nbv > 0 && Array.IndexOf(lv0, nbv) >= 0) hits.Add(i0);
+                    }
+                    if (hits.Count == 1) packAssign[hits[0]].Add(am);
+                    else if (meshExports.Count == 1) packAssign[0].Add(am);
+                    else orphan.Add(am);
+                }
+                for (var i0 = 0; i0 < meshExports.Count && orphan.Count > 0; i0++)
+                {
+                    if (packAssign[i0].Count > 0 || packBufLen[i0] <= 0) continue;
+                    if (packBufLen[i0] != orphan.Count) continue;
+                    packAssign[i0].AddRange(orphan);
+                    orphan.Clear();
+                }
+                if (orphan.Count > 0 && mode != "dump")
+                    Say("[orphan] " + key + " n=" + orphan.Count + " bufLen=" + string.Join("/", packBufLen));
+
+                for (var meshIdx = 0; meshIdx < meshExports.Count; meshIdx++)
+                {
+                    var mesh = meshExports[meshIdx];
                     meshesSeen++;
 
                     var lodVertexCountsRaw = mesh.LODModels?.Select(x => x?.NumVertices ?? 0).ToArray() ?? Array.Empty<int>();
@@ -129,20 +167,9 @@ internal static class Program
                             catch { }
                         }
                     }
-
-                    // cooked 构建会剥离 MorphTargets 引用：按 NumBaseMeshVerts 与各 LOD 顶点数归属，并保持导出顺序
-                    foreach (var am in allMorphs)
+                    foreach (var am in packAssign[meshIdx])
                     {
                         if (morphList.Any(x => string.Equals(x.Name, am.Name, StringComparison.Ordinal))) continue;
-                        var nbv = 0;
-                        try
-                        {
-                            var pl = am.MorphLODModels;
-                            if (pl != null && pl.Length > 0) nbv = pl[0]?.NumBaseMeshVerts ?? 0;
-                        }
-                        catch { }
-                        var match = meshExports.Count == 1 || Array.IndexOf(lodVertexCountsRaw, nbv) >= 0;
-                        if (!match) continue;
                         morphList.Add(am);
                         morphIdxList.Add(-1);
                     }
@@ -151,7 +178,7 @@ internal static class Program
                     var morphCount = morphList.Count;
                     if (morphCount == 0) continue;
                     meshesWithMorph++;
-                    Say("[morphsrc] " + key + " inline=" + (mesh.MorphTargets?.Length ?? 0) + " exports=" + morphList.Count + " lodVerts=" + string.Join("/", lodVertexCountsRaw));
+                    Say("[morphsrc] " + key + " inline=" + (mesh.MorphTargets?.Length ?? 0) + " exports=" + morphList.Count + " bufLen=" + packBufLen[meshIdx] + " lodVerts=" + string.Join("/", lodVertexCountsRaw));
 
                     try { mesh.PopulateMorphTargetVerticesData(); }
                     catch (Exception e) { Say("[pop-err] " + key + " -> " + e.GetType().Name + ": " + e.Message); }
