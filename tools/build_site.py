@@ -21,6 +21,112 @@ def fmt(n: float) -> str:
     return f"{n:.0f}B"
 
 
+VR_PAGE = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#0d1117;color:#c9d1d9;font:13px/1.6 -apple-system,"Segoe UI",Helvetica,Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+header{padding:18px 22px;border-bottom:1px solid #21262d}
+h1{font-size:16px;margin:0 0 6px;font-weight:600}
+.stat{color:#8b949e}
+a{color:#58a6ff;text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{padding:16px 22px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border-bottom:1px solid #21262d;padding:7px 8px;text-align:left;vertical-align:top}
+th{color:#8b949e;font-weight:500;position:sticky;top:0;background:#0d1117}
+td.n{text-align:right;white-space:nowrap;color:#8b949e}
+.tag{display:inline-block;padding:1px 6px;border-radius:10px;background:#1f6feb33;color:#79c0ff;font-size:11px;margin-left:6px}
+.release{margin:10px 0 16px;padding:10px 12px;border:1px solid #21262d;border-radius:8px;background:#161b22}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#7ee787}
+</style></head><body>
+<header>
+  <h1>__TITLE__</h1>
+  <div class="stat" id="sub">__SUB__</div>
+</header>
+<div class="wrap">
+  <div class="release">
+    Release：<a id="rel" href="__RELEASE__">__TAG__</a>　
+    <a href="https://github.com/__REPO__/releases/tag/__TAG__">查看全部分卷资产</a>
+    <div class="stat" style="margin-top:6px" id="assets">分卷清单加载中…</div>
+  </div>
+  <table><thead><tr><th>pak 容器</th><th>原始路径</th><th class="n">大小</th></tr></thead>
+  <tbody>__ROWS__</tbody></table>
+</div>
+<script>
+const TAG="__TAG__",REPO="__REPO__";
+(async()=>{try{
+  const r=await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${TAG}`);
+  if(!r.ok) throw new Error(r.status);
+  const d=await r.json();
+  const a=(d.assets||[]).filter(x=>x.name!==`VR_PAK_MANIFEST.tsv`);
+  document.getElementById('assets').innerHTML=a.length
+    ? '分卷：'+a.map(x=>`<a href="${x.browser_download_url}">${x.name}</a> (${(x.size/1048576).toFixed(1)}MB)`).join('　')
+    : '该 Release 暂无分卷资产';
+}catch(e){document.getElementById('assets').textContent='分卷清单需联网查询，请直接打开 Release 页面';}})();
+</script>
+</body></html>
+"""
+
+
+def build_vr(out: str, args) -> str:
+    """根据 VR_PAK_MANIFEST.tsv 生成 vr/ 清单页，返回首页导航片段。"""
+    man = getattr(args, "vr_manifest", "") or ""
+    if not man or not os.path.isfile(man):
+        print("[vr] 未提供 VR 清单，跳过 vr/ 页面")
+        return "VR pak 清单未生成"
+    rows: list[dict] = []
+    total = 0
+    with open(man, encoding="utf-8", errors="replace") as f:
+        for i, line in enumerate(f):
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            cols = line.split("\t")
+            if i == 0 and cols[0].strip().lower() == "path":
+                continue
+            try:
+                size = int(cols[-1].strip())
+            except (ValueError, IndexError):
+                continue
+            path = cols[0].strip()
+            name = path.replace("\\", "/").rstrip("/").split("/")[-1] or path
+            rows.append({"name": name, "path": path, "bytes": size, "sizeText": fmt(size)})
+            total += size
+    rows.sort(key=lambda r: -r["bytes"])
+
+    repo = args.repo or "ytpdre/motion2"
+    tag = args.vr_tag
+    release = f"https://github.com/{repo}/releases/tag/{tag}"
+    vr_dir = os.path.join(out, "vr")
+    os.makedirs(vr_dir, exist_ok=True)
+    json.dump({
+        "releaseTag": tag,
+        "releaseUrl": release,
+        "totalBytes": total,
+        "totalText": fmt(total),
+        "files": rows,
+    }, open(os.path.join(vr_dir, "index.json"), "w", encoding="utf-8"),
+        ensure_ascii=False, separators=(",", ":"))
+
+    tr = "".join(
+        "<tr><td><code>{}</code></td><td>{}</td><td class=\"n\">{}</td></tr>".format(
+            r["name"], r["path"], r["sizeText"])
+        for r in rows)
+    html = (VR_PAGE
+            .replace("__TITLE__", "Emilia's PLAYROOM · VR pak 容器")
+            .replace("__SUB__", f"{len(rows)} 个 pak 容器 · 合计 {fmt(total)}（已剔除 .net/Android 等无关内容）")
+            .replace("__ROWS__", tr or "<tr><td colspan=3>无数据</td></tr>")
+            .replace("__RELEASE__", release)
+            .replace("__TAG__", tag)
+            .replace("__REPO__", repo))
+    open(os.path.join(vr_dir, "index.html"), "w", encoding="utf-8").write(html)
+    print(f"[vr] files={len(rows)} bytes={total} ({fmt(total)}) -> vr/")
+    return f'<a href="vr/">VR pak 清单 · {len(rows)} 个 · {fmt(total)}</a>'
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True)
@@ -35,6 +141,10 @@ def main() -> int:
                     help="分片总数，用于页面提示下一站；0 表示自动")
     ap.add_argument("--list-parts", action="store_true", help="只打印分片规划，不生成站点")
     ap.add_argument("--template", default=".github/pages/morph-viewer.html")
+    ap.add_argument("--vr-manifest", default="",
+                    help="VR_PAK_MANIFEST.tsv 路径；提供时额外生成 vr/ 清单页")
+    ap.add_argument("--vr-tag", default="vr-paks-1", help="VR pak Release 标签")
+    ap.add_argument("--repo", default="", help="owner/repo，用于拼 Release 下载链接")
     args = ap.parse_args()
 
     src = os.path.abspath(args.src)
@@ -147,7 +257,10 @@ def main() -> int:
     tpl = open(args.template, encoding="utf-8").read()
     stat = (f"{counts.get('meshesWithData', 0)}/{counts.get('meshes', 0)} 网格 · "
             f"{counts.get('morphsWithData', 0)} 形态键 · {counts.get('deltas', 0):,} delta")
-    html = tpl.replace("__TITLE__", args.title).replace("__COUNT__", stat)
+    vr_nav = build_vr(out, args)
+    html = (tpl.replace("__TITLE__", args.title)
+               .replace("__COUNT__", stat)
+               .replace("__VR_NAV__", vr_nav))
     open(os.path.join(out, "index.html"), "w", encoding="utf-8").write(html)
     open(os.path.join(out, ".nojekyll"), "w").write("")
 
