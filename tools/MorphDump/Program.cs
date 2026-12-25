@@ -98,14 +98,34 @@ internal static class Program
             try
             {
                 var package = provider.LoadPackage(key);
-                foreach (var export in package.GetExports())
+                var exportsAll = package.GetExports();
+                foreach (var export in exportsAll)
                 {
                     if (export is not USkeletalMesh mesh) continue;
                     meshesSeen++;
 
-                    var morphCount = mesh.MorphTargets?.Length ?? 0;
+                    var morphList = new List<UMorphTarget>();
+                    if (mesh.MorphTargets != null)
+                    {
+                        foreach (var fp in mesh.MorphTargets)
+                        {
+                            try
+                            {
+                                if (fp != null && fp.TryLoad<UMorphTarget>(out var mt) && mt != null) morphList.Add(mt);
+                            }
+                            catch { }
+                        }
+                    }
+                    foreach (var ex in exportsAll)
+                    {
+                        if (ex is not UMorphTarget mt2) continue;
+                        if (!morphList.Any(x => string.Equals(x.Name, mt2.Name, StringComparison.Ordinal))) morphList.Add(mt2);
+                    }
+
+                    var morphCount = morphList.Count;
                     if (morphCount == 0) continue;
                     meshesWithMorph++;
+                    Say("[morphsrc] " + key + " inline=" + (mesh.MorphTargets?.Length ?? 0) + " exports=" + morphList.Count);
 
                     try { mesh.PopulateMorphTargetVerticesData(); }
                     catch (Exception e) { Say("[pop-err] " + key + " -> " + e.GetType().Name + ": " + e.Message); }
@@ -155,7 +175,7 @@ internal static class Program
                     {
                         morphTotal++;
                         string morphName;
-                        try { morphName = mesh.MorphTargets![mi]?.Name ?? ("morph_" + mi); }
+                        try { morphName = morphList[mi]?.Name ?? ("morph_" + mi); }
                         catch { morphName = "morph_" + mi; }
                         if (string.IsNullOrEmpty(morphName)) morphName = "morph_" + mi;
 
@@ -168,8 +188,9 @@ internal static class Program
                         var filesMeta = new List<object>();
                         var morphDeltaCount = 0;
 
-                        if (mesh.MorphTargets![mi].TryLoad<UMorphTarget>(out var morph))
+                        if (true)
                         {
+                            var morph = morphList[mi];
                             var lods = morph.MorphLODModels ?? Array.Empty<FMorphTargetLODModel>();
                             if (probeLines.Count < 400 && mode != "dump")
                                 probeLines.Add($"[probe] {key} morph#{mi} '{morphName}' lods={lods.Length} " +
