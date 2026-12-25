@@ -105,13 +105,18 @@ internal static class Program
                     meshesSeen++;
 
                     var morphList = new List<UMorphTarget>();
+                    var morphIdxList = new List<int>();
                     if (mesh.MorphTargets != null)
                     {
-                        foreach (var fp in mesh.MorphTargets)
+                        for (var mi0 = 0; mi0 < mesh.MorphTargets.Length; mi0++)
                         {
                             try
                             {
-                                if (fp != null && fp.TryLoad<UMorphTarget>(out var mt) && mt != null) morphList.Add(mt);
+                                if (mesh.MorphTargets[mi0] != null && mesh.MorphTargets[mi0].TryLoad<UMorphTarget>(out var mt) && mt != null)
+                                {
+                                    morphList.Add(mt);
+                                    morphIdxList.Add(mi0);
+                                }
                             }
                             catch { }
                         }
@@ -119,7 +124,11 @@ internal static class Program
                     foreach (var ex in exportsAll)
                     {
                         if (ex is not UMorphTarget mt2) continue;
-                        if (!morphList.Any(x => string.Equals(x.Name, mt2.Name, StringComparison.Ordinal))) morphList.Add(mt2);
+                        if (!morphList.Any(x => string.Equals(x.Name, mt2.Name, StringComparison.Ordinal)))
+                        {
+                            morphList.Add(mt2);
+                            morphIdxList.Add(-1);
+                        }
                     }
 
                     var morphCount = morphList.Count;
@@ -133,6 +142,17 @@ internal static class Program
                     var lodCount = mesh.LODModels?.Length ?? 0;
                     var lodVertCounts = new int[lodCount];
                     for (var i = 0; i < lodCount; i++) lodVertCounts[i] = mesh.LODModels?[i]?.NumVertices ?? 0;
+
+                    if (mode != "dump")
+                    {
+                        var bufInfo = new List<string>();
+                        for (var i = 0; i < lodCount; i++)
+                        {
+                            var b0 = mesh.LODModels?[i]?.MorphTargetVertexInfoBuffers;
+                            bufInfo.Add("l" + i + "=" + (b0 == null ? "null" : ("batches" + (b0.BatchesPerMorph?.Length ?? 0) + "/t" + b0.NumTotalBatches)));
+                        }
+                        Say("[vbuf] " + key + " lodModels=" + lodCount + " morphTargets=" + (mesh.MorphTargets?.Length ?? -1) + " " + string.Join(" ", bufInfo));
+                    }
 
                     var slug = Slug(key);
                     var meshEntry = new Dictionary<string, object>
@@ -193,7 +213,35 @@ internal static class Program
                             var morph = morphList[mi];
                             var plainLods = morph.MorphLODModels ?? Array.Empty<FMorphTargetLODModel>();
                             var lodAccum = new List<FMorphTargetLODModel>();
-                            for (var li = 0; li < 8; li++)
+
+                            // 优先从 LOD 顶点缓冲还原：cooked 构建已剥离 CPU morph 原始数据
+                            var morphIndex = mi < morphIdxList.Count ? morphIdxList[mi] : -1;
+                            var secIdx = Array.Empty<int>();
+                            try
+                            {
+                                if (plainLods.Length > 0 && plainLods[0]?.SectionIndices != null) secIdx = plainLods[0].SectionIndices;
+                            }
+                            catch { }
+                            if (morphIndex >= 0)
+                            {
+                                for (var li = 0; li < lodCount; li++)
+                                {
+                                    var vb = mesh.LODModels?[li]?.MorphTargetVertexInfoBuffers;
+                                    if (vb == null) break;
+                                    if (vb.BatchesPerMorph == null || morphIndex >= vb.BatchesPerMorph.Length) continue;
+                                    if (vb.BatchesPerMorph[morphIndex] == 0) continue;
+                                    try
+                                    {
+                                        lodAccum.Add(new FMorphTargetLODModel(vb, morphIndex, secIdx));
+                                    }
+                                    catch (Exception ve)
+                                    {
+                                        if (probeLines.Count < 400) probeLines.Add("[vb-err] " + key + " m" + mi + " l" + li + " " + ve.GetType().Name + ": " + ve.Message);
+                                    }
+                                }
+                            }
+
+                            for (var li = 0; li < 8 && lodAccum.Count == 0; li++)
                             {
                                 if (morph.TryGetCompressedLODModel(li, out var cm))
                                 {
