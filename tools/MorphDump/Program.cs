@@ -91,6 +91,7 @@ internal static class Program
         long morphTotal = 0, morphWithData = 0, morphEmpty = 0, lodTotal = 0, deltaTotal = 0, err = 0;
         long overflow = 0;
         long baseBytes = 0, deltaBytes = 0;
+        long estBaseVerts = 0, estDeltas = 0;
         var index = new List<object>();
         var probeLines = new List<string>();
 
@@ -247,6 +248,7 @@ internal static class Program
                         }
                     }
                     meshEntry["base"] = baseMeta;
+                    if (lodCount > 0) estBaseVerts += lodVertCounts[0];
 
                     var morphsMeta = new List<object>();
                     var meshHasData = false;
@@ -338,6 +340,7 @@ internal static class Program
                                 var count = verts.Length;
                                 morphDeltaCount += count;
                                 deltaTotal += count;
+                                estDeltas += count;
                                 lodMeta.Add(new Dictionary<string, object>
                                 {
                                     ["lod"] = li,
@@ -421,6 +424,7 @@ internal static class Program
 
         Say($"[counts] meshes={meshesSeen} withMorph={meshesWithMorph} withData={meshesWithData} morphs={morphTotal} morphWithData={morphWithData} morphEmpty={morphEmpty} lodEntries={lodTotal} deltas={deltaTotal} overflow={overflow} err={err}");
         Say($"[bytes] base={baseBytes} deltas={deltaBytes}");
+        Say($"[est] baseVerts={estBaseVerts} estBaseBytes={estBaseVerts * 12} estDeltaBytes={estDeltas * 28} estTotalMB={(estBaseVerts * 12 + estDeltas * 28) / 1048576}");
         foreach (var line in probeLines) Say(line);
 
         var summary = new Dictionary<string, object>
