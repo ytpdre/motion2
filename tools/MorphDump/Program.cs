@@ -99,10 +99,18 @@ internal static class Program
             {
                 var package = provider.LoadPackage(key);
                 var exportsAll = package.GetExports();
-                foreach (var export in exportsAll)
+                var meshExports = new List<USkeletalMesh>();
+                var allMorphs = new List<UMorphTarget>();
+                foreach (var ex0 in exportsAll)
                 {
-                    if (export is not USkeletalMesh mesh) continue;
+                    if (ex0 is USkeletalMesh sm0) meshExports.Add(sm0);
+                    else if (ex0 is UMorphTarget mu0) allMorphs.Add(mu0);
+                }
+                foreach (var mesh in meshExports)
+                {
                     meshesSeen++;
+
+                    var lodVertexCountsRaw = mesh.LODModels?.Select(x => x?.NumVertices ?? 0).ToArray() ?? Array.Empty<int>();
 
                     var morphList = new List<UMorphTarget>();
                     var morphIdxList = new List<int>();
@@ -121,20 +129,29 @@ internal static class Program
                             catch { }
                         }
                     }
-                    foreach (var ex in exportsAll)
+
+                    // cooked 构建会剥离 MorphTargets 引用：按 NumBaseMeshVerts 与各 LOD 顶点数归属，并保持导出顺序
+                    foreach (var am in allMorphs)
                     {
-                        if (ex is not UMorphTarget mt2) continue;
-                        if (!morphList.Any(x => string.Equals(x.Name, mt2.Name, StringComparison.Ordinal)))
+                        if (morphList.Any(x => string.Equals(x.Name, am.Name, StringComparison.Ordinal))) continue;
+                        var nbv = 0;
+                        try
                         {
-                            morphList.Add(mt2);
-                            morphIdxList.Add(-1);
+                            var pl = am.MorphLODModels;
+                            if (pl != null && pl.Length > 0) nbv = pl[0]?.NumBaseMeshVerts ?? 0;
                         }
+                        catch { }
+                        var match = meshExports.Count == 1 || Array.IndexOf(lodVertexCountsRaw, nbv) >= 0;
+                        if (!match) continue;
+                        morphList.Add(am);
+                        morphIdxList.Add(-1);
                     }
+                    for (var k = 0; k < morphIdxList.Count; k++) if (morphIdxList[k] < 0) morphIdxList[k] = k;
 
                     var morphCount = morphList.Count;
                     if (morphCount == 0) continue;
                     meshesWithMorph++;
-                    Say("[morphsrc] " + key + " inline=" + (mesh.MorphTargets?.Length ?? 0) + " exports=" + morphList.Count);
+                    Say("[morphsrc] " + key + " inline=" + (mesh.MorphTargets?.Length ?? 0) + " exports=" + morphList.Count + " lodVerts=" + string.Join("/", lodVertexCountsRaw));
 
                     try { mesh.PopulateMorphTargetVerticesData(); }
                     catch (Exception e) { Say("[pop-err] " + key + " -> " + e.GetType().Name + ": " + e.Message); }
