@@ -89,6 +89,7 @@ internal static class Program
 
         long meshesSeen = 0, meshesWithMorph = 0, meshesWithData = 0;
         long morphTotal = 0, morphWithData = 0, morphEmpty = 0, lodTotal = 0, deltaTotal = 0, err = 0;
+        long overflow = 0;
         long baseBytes = 0, deltaBytes = 0;
         var index = new List<object>();
         var probeLines = new List<string>();
@@ -140,23 +141,23 @@ internal static class Program
                     packAssign[i0].AddRange(orphan);
                     orphan.Clear();
                 }
-                if (orphan.Count > 0 && mode != "dump")
+                if (orphan.Count > 0)
                 {
-                    Say("[orphan] " + key + " n=" + orphan.Count + " bufLen=" + string.Join("/", packBufLen));
-                    for (var i1 = 0; i1 < meshExports.Count; i1++)
+                    var bufSum = packBufLen.Sum();
+                    if (meshExports.Count == 1 || bufSum == orphan.Count)
                     {
-                        var lv1 = meshExports[i1].LODModels?.Select(x => x?.NumVertices ?? 0).ToArray() ?? Array.Empty<int>();
-                        Say("[dbg-mesh] " + key + " mesh" + i1 + " lods=" + (meshExports[i1].LODModels?.Length ?? -1) + " verts=" + string.Join("/", lv1) + " buf=" + packBufLen[i1]);
+                        // cooked 剥离引用后按原始顺序切分：各网格缓冲槽位数即其 morph 数量
+                        var off = 0;
+                        for (var i2 = 0; i2 < meshExports.Count; i2++)
+                        {
+                            var take = packBufLen[i2];
+                            for (var k2 = 0; k2 < take && off < orphan.Count; k2++) packAssign[i2].Add(orphan[off++]);
+                        }
+                        orphan.Clear();
                     }
-                    var nbvs = new List<string>();
-                    foreach (var om in orphan)
-                    {
-                        var t = -1;
-                        try { var pl1 = om.MorphLODModels; if (pl1 != null && pl1.Length > 0) t = pl1[0]?.NumBaseMeshVerts ?? -1; } catch { }
-                        nbvs.Add(om.Name + ":" + t);
-                    }
-                    Say("[dbg-nbv] " + key + " " + string.Join(" ", nbvs.Take(12)));
                 }
+                if (orphan.Count > 0 && mode != "dump")
+                    Say("[orphan] " + key + " n=" + orphan.Count + " bufLen=" + string.Join("/", packBufLen) + " names=" + string.Join(",", orphan.Select(x => x.Name).Take(20)));
 
                 for (var meshIdx = 0; meshIdx < meshExports.Count; meshIdx++)
                 {
@@ -346,6 +347,18 @@ internal static class Program
 
                                 if (count > 0) meshHasData = true;
 
+                                var maxIdx = -1;
+                                for (var vi = 0; vi < count; vi++)
+                                {
+                                    var si = verts[vi].SourceIdx;
+                                    if (si > maxIdx) maxIdx = si;
+                                }
+                                var meshVerts = li < lodVertexCountsRaw.Length ? lodVertexCountsRaw[li] : 0;
+                                if (count > 0 && (maxIdx >= meshVerts || maxIdx < 0))
+                                    overflow++;
+                                if (mode != "dump" && probeLines.Count < 400 && li == 0)
+                                    probeLines.Add("[chk] " + key + " m" + mi + " '" + morphName + "' maxIdx=" + maxIdx + " meshVerts=" + meshVerts + " n=" + count);
+
                                 if (mode == "dump")
                                 {
                                     var fname = $"{slug}_m{mi}_l{li}.bin";
@@ -406,7 +419,7 @@ internal static class Program
             }
         }
 
-        Say($"[counts] meshes={meshesSeen} withMorph={meshesWithMorph} withData={meshesWithData} morphs={morphTotal} morphWithData={morphWithData} morphEmpty={morphEmpty} lodEntries={lodTotal} deltas={deltaTotal} err={err}");
+        Say($"[counts] meshes={meshesSeen} withMorph={meshesWithMorph} withData={meshesWithData} morphs={morphTotal} morphWithData={morphWithData} morphEmpty={morphEmpty} lodEntries={lodTotal} deltas={deltaTotal} overflow={overflow} err={err}");
         Say($"[bytes] base={baseBytes} deltas={deltaBytes}");
         foreach (var line in probeLines) Say(line);
 
