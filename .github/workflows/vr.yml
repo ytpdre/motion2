@@ -182,9 +182,9 @@ jobs:
           mkdir -p pkg
           SPLIT=$(( ${{ inputs.split_mb }} * 1024 * 1024 ))
           if [ "${{ inputs.mode }}" = "morph" ]; then
-            tar cf - paks VR_PAK_MANIFEST.tsv out | split -b "$SPLIT" -d -a 3 "pkg/${{ inputs.tag }}.tar.part"
+            tar cf - paks VR_PAK_MANIFEST.tsv out | split -b "$SPLIT" -d -a 3 - "pkg/${{ inputs.tag }}.tar.part"
           else
-            tar cf - paks VR_PAK_MANIFEST.tsv | split -b "$SPLIT" -d -a 3 "pkg/${{ inputs.tag }}.tar.part"
+            tar cf - paks VR_PAK_MANIFEST.tsv | split -b "$SPLIT" -d -a 3 - "pkg/${{ inputs.tag }}.tar.part"
           fi
           cd pkg && sha256sum * > SHA256SUMS.txt && cd ..
           ls -l pkg | head -40
