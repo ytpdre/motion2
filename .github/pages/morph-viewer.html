@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root{--bg:#0e1116;--panel:#161b22;--line:#262d36;--fg:#e6edf3;--dim:#8b949e;--acc:#58a6ff}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+  #app{display:flex;height:100%;overflow:hidden}
+  #side{width:340px;min-width:340px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;transition:margin-left .2s}
+  #side.collapsed{margin-left:-340px}
+  #head{padding:10px 12px;border-bottom:1px solid var(--line)}
+  #head h1{font-size:14px;margin:0 0 6px;font-weight:600}
+  #head .stat{color:var(--dim);font-size:12px}
+  #q{width:100%;margin-top:8px;padding:6px 8px;background:#0d1117;border:1px solid var(--line);border-radius:6px;color:var(--fg);outline:none}
+  #list{flex:1;overflow:auto}
+  .item{padding:7px 12px;border-bottom:1px solid #1c222b;cursor:pointer}
+  .item:hover{background:#1d242e}
+  .item.active{background:#1f6feb33;border-left:2px solid var(--acc)}
+  .item .n{font-size:12px;word-break:break-all}
+  .item .m{font-size:11px;color:var(--dim)}
+  #main{flex:1;position:relative;min-width:0}
+  canvas{display:block;width:100%;height:100%}
+  #bar{position:absolute;left:12px;right:12px;bottom:12px;background:#161b22ee;border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  #bar select,#bar input[type=range]{background:#0d1117;color:var(--fg);border:1px solid var(--line);border-radius:6px}
+  #bar select{padding:4px 6px;max-width:320px}
+  #bar .sp{color:var(--dim);font-size:12px}
+  #toggle{position:absolute;top:10px;left:10px;z-index:5;background:#161b22ee;border:1px solid var(--line);color:var(--fg);border-radius:6px;padding:4px 10px;cursor:pointer}
+  #hint{position:absolute;top:10px;right:10px;color:var(--dim);font-size:12px;background:#161b22cc;border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div id="head">
+      <h1>__TITLE__</h1>
+      <div class="stat">__COUNT__</div>
+      <input id="q" placeholder="搜索网格 / 形态键">
+    </div>
+    <div id="list"></div>
+  </aside>
+  <main id="main">
+    <button id="toggle">收起</button>
+    <div id="hint">拖拽旋转 · 滚轮缩放</div>
+    <canvas id="cv"></canvas>
+    <div id="bar">
+      <select id="morph"><option value="-1">（基础形态）</option></select>
+      <input id="w" type="range" min="0" max="1" step="0.01" value="1" style="width:180px">
+      <span class="sp" id="winfo">权重 1.00</span>
+      <span class="sp" id="info"></span>
+    </div>
+  </main>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const cv = document.getElementById('cv');
+const renderer = new THREE.WebGLRenderer({canvas: cv, antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0e1116);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 10000);
+camera.position.set(0, 0, 3);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+const geo = new THREE.BufferGeometry();
+let points = null;
+const mat = new THREE.PointsMaterial({size: 0.006, color: 0xc9d1d9, sizeAttenuation: true});
+let basePos = null, curDelta = null, curMap = null, weight = 1;
+
+function resize(){
+  const w = cv.clientWidth, h = cv.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+function fit(p){
+  geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  geo.computeBoundingSphere();
+  const s = geo.boundingSphere;
+  if (!points){
+    points = new THREE.Points(geo, mat);
+    scene.add(points);
+  }
+  controls.target.copy(s.center);
+  const r = Math.max(s.radius, 0.05);
+  camera.position.set(s.center.x, s.center.y, s.center.z + r * 2.2);
+  camera.near = r / 100; camera.far = r * 100; camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function apply(){
+  if (!basePos) return;
+  const p = new Float32Array(basePos);
+  if (curDelta && weight > 0){
+    for (let i = 0; i < curMap.length; i++){
+      const idx = curMap[i];
+      if (idx < 0 || idx * 3 + 2 >= p.length) continue;
+      p[idx*3]   += curDelta[i*3]   * weight;
+      p[idx*3+1] += curDelta[i*3+1] * weight;
+      p[idx*3+2] += curDelta[i*3+2] * weight;
+    }
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  geo.attributes.position.needsUpdate = true;
+}
+
+function render(){ requestAnimationFrame(render); controls.update(); renderer.render(scene, camera); }
+
+let SITE = null, active = null;
+
+function itemEl(m){
+  const d = document.createElement('div');
+  d.className = 'item';
+  d.innerHTML = `<div class="n">${m.label}</div><div class="m">${m.morphNames.length} 个形态键 · ${m.baseCount} 顶点</div>`;
+  d.onclick = () => select(m, d);
+  return d;
+}
+
+async function select(m, el){
+  if (active) active.classList.remove('active');
+  active = el; el.classList.add('active');
+  document.getElementById('info').textContent = '加载中…';
+  const meta = await (await fetch(`data/${m.slug}.json`)).json();
+  const baseFile = meta.base?.[0]?.file;
+  if (!baseFile){ document.getElementById('info').textContent = '该网格无基础顶点数据'; return; }
+  const buf = await (await fetch(`data/${baseFile}`)).arrayBuffer();
+  const n = new DataView(buf).getUint32(0, true);
+  basePos = new Float32Array(buf.slice(4, 4 + n * 12));
+  // 归一化到单位球附近，避免不同网格尺度差异
+  let cx=0, cy=0, cz=0;
+  for (let i=0;i<n;i++){ cx+=basePos[i*3]; cy+=basePos[i*3+1]; cz+=basePos[i*3+2]; }
+  cx/=n; cy/=n; cz/=n;
+  for (let i=0;i<n;i++){ basePos[i*3]-=cx; basePos[i*3+1]-=cy; basePos[i*3+2]-=cz; }
+  curDelta = null; curMap = null;
+  const sel = document.getElementById('morph');
+  sel.innerHTML = '<option value="-1">（基础形态）</option>';
+  meta.morphs.forEach((mo, i) => {
+    const f = (mo.files || []).find(x => x.count > 0);
+    if (!f) return;
+    const o = document.createElement('option');
+    o.value = String(i); o.textContent = `${mo.name} (${f.count})`;
+    sel.appendChild(o);
+  });
+  sel._meta = meta;
+  fit(basePos);
+  document.getElementById('info').textContent = `${n} 顶点 · ${meta.morphs.length} 形态键`;
+  apply();
+}
+
+async function loadMorph(i){
+  const meta = document.getElementById('morph')._meta;
+  if (!meta || i < 0){ curDelta = null; curMap = null; apply(); return; }
+  const mo = meta.morphs[i];
+  const f = (mo.files || []).find(x => x.count > 0);
+  if (!f){ curDelta = null; curMap = null; apply(); return; }
+  const buf = await (await fetch(`data/${f.file}`)).arrayBuffer();
+  const dv = new DataView(buf);
+  const cnt = dv.getUint32(4, true);
+  curDelta = new Float32Array(cnt * 3);
+  curMap = new Int32Array(cnt);
+  for (let k = 0; k < cnt; k++){
+    const o = 8 + k * 28;
+    curMap[k] = dv.getUint32(o, true);
+    curDelta[k*3]   = dv.getFloat32(o + 4, true);
+    curDelta[k*3+1] = dv.getFloat32(o + 8, true);
+    curDelta[k*3+2] = dv.getFloat32(o + 12, true);
+  }
+  apply();
+}
+
+async function boot(){
+  resize(); render();
+  SITE = await (await fetch('index.json')).json();
+  document.querySelector('#head .stat').textContent =
+    `${SITE.counts.meshesWithData} / ${SITE.counts.meshes} 个网格有形态键数据 · ${SITE.counts.deltas.toLocaleString()} 个 delta`;
+  const list = document.getElementById('list');
+  const frag = document.createDocumentFragment();
+  SITE.meshes.forEach(m => frag.appendChild(itemEl(m)));
+  list.appendChild(frag);
+  document.getElementById('q').oninput = e => {
+    const v = e.target.value.toLowerCase();
+    [...list.children].forEach(c => {
+      c.style.display = c.textContent.toLowerCase().includes(v) ? '' : 'none';
+    });
+  };
+  document.getElementById('morph').onchange = e => loadMorph(parseInt(e.target.value, 10));
+  document.getElementById('w').oninput = e => {
+    weight = parseFloat(e.target.value);
+    document.getElementById('winfo').textContent = '权重 ' + weight.toFixed(2);
+    apply();
+  };
+  const side = document.getElementById('side');
+  const tg = document.getElementById('toggle');
+  if (localStorage.getItem('morph2-side') === 'collapsed' && innerWidth > 900) side.classList.add('collapsed');
+  tg.textContent = side.classList.contains('collapsed') ? '展开' : '收起';
+  tg.onclick = () => {
+    side.classList.toggle('collapsed');
+    tg.textContent = side.classList.contains('collapsed') ? '展开' : '收起';
+    localStorage.setItem('morph2-side', side.classList.contains('collapsed') ? 'collapsed' : 'open');
+  };
+  addEventListener('keydown', e => { if (e.key === 'Escape') side.classList.add('collapsed'); });
+  if (SITE.meshes.length){
+    const first = list.children[0];
+    first && first.click();
+  }
+}
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,91 @@
+name: Deploy site (Pages)
+
+run-name: deploy ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release 标签（morph 导出的分卷包），例如 morph-dump-3"
+        default: ""
+      title:
+        description: "站点标题"
+        default: "Emilia's PLAYROOM · MorphTarget"
+      max_mb:
+        description: "单站体积上限（MB），超过的部分留给 motion3/motion4"
+        default: "900"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载 Release 分卷
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dl unpack
+          if ! gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" \
+                 --pattern '*tar.gz.part*' --pattern 'SHA256SUMS.txt' --dir dl; then
+            echo "[fatal] 下载失败，检查标签是否存在"; exit 1
+          fi
+          ls -l dl | head -20
+          du -sh dl
+          cat dl/*.part* | tar xz -C unpack
+          ls -la unpack | head -20
+          du -sh unpack
+          df -h /
+
+      - name: 生成本站页面
+        if: inputs.tag != ''
+        run: |
+          python3 tools/build_site.py --src unpack --out site \
+            --title "${{ inputs.title }}" \
+            --max-bytes $(( ${{ inputs.max_mb }} * 1000000 )) \
+            --template .github/pages/morph-viewer.html
+          du -sh site
+          ls site | head -10
+          python3 - <<'PY'
+          import json,os
+          d=json.load(open('site/index.json',encoding='utf-8'))
+          print('[site] selected',d['selected'],'skipped',d['skipped'],'morphs',sum(len(m['morphs']) for m in d['meshes']))
+          tot=sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk('site') for f in fs)
+          print('[site] total bytes',tot, round(tot/1048576,1),'MB')
+          PY
+
+      - name: 首页兜底（无数据时）
+        if: inputs.tag == ''
+        run: |
+          mkdir -p site
+          cat > site/index.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><title>motion2</title>
+          <body style="background:#0e1116;color:#e6edf3;font-family:sans-serif;padding:40px">
+          <h1>motion2</h1>
+          <p>尚未部署数据。请运行 <b>Morph (cloud unpack + export)</b> 生成 Release，再运行 <b>Deploy site (Pages)</b> 并填入该 Release 标签。</p>
+          </body>
+          EOF
+          touch site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: 输出访问地址
+        run: echo "site_url ${{ steps.deployment.outputs.page_url }}"
