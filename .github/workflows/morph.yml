@@ -1,0 +1,164 @@
+name: Morph (cloud unpack + export)
+
+run-name: morph ${{ inputs.mode }} #${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "probe（只统计 delta 数量） | dump（导出全部 delta 二进制）"
+        type: choice
+        default: probe
+        options: [probe, dump]
+      limit:
+        description: "资产条数上限，0=全部"
+        default: "0"
+      filter:
+        description: "路径子串过滤，留空=全部"
+        default: ""
+      game:
+        description: "EGame，必须显式 GAME_UE5_1"
+        default: GAME_UE5_1
+      publish:
+        description: "是否分卷打包并上传 Releases"
+        type: boolean
+        default: true
+      fail_on_empty:
+        description: "delta 全为 0 时是否判失败"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  CUE4PARSE_SKIP_NATIVE: "1"
+  PAKS_URL: https://atomgit.com/aztcd/motion/releases/download/emilia-paks-20261222
+  USMAP: cue4/Mappings/MyProject-5.0.0-16433597.usmap
+  MODE: ${{ inputs.mode }}
+  LIMIT: ${{ inputs.limit }}
+  FILTER: ${{ inputs.filter }}
+  GAME: ${{ inputs.game }}
+  TAG: morph-${{ inputs.mode }}-${{ github.run_number }}
+
+concurrency:
+  group: morph-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 清理 runner 无关组件并释放磁盘
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android /opt/microsoft \
+                      /usr/share/dotnet/sdk/*/FSharp /usr/share/swift /opt/az 2>/dev/null || true
+          df -h /
+
+      - name: Clone CUE4Parse fork 并放入导出器
+        run: |
+          git clone --depth 1 -b diag-bindings https://github.com/ytpdre/CUE4Parse.git cue4
+          ls -l cue4/Mappings | head -5
+          rm -rf cue4/tools/MorphDump
+          cp -r tools/MorphDump cue4/tools/MorphDump
+          ls -l cue4/tools/MorphDump
+
+      - name: 下载主包分卷并重组 IoStore 容器
+        run: |
+          mkdir -p input/paks
+          OUT=input/paks/EmiliasPLAYROOM-Windows.ucas
+          : > "$OUT"
+          for i in $(seq 0 46); do
+            p=$(printf '%03d' "$i")
+            ok=0
+            for a in 1 2 3; do
+              if curl -fsSL --max-time 900 --retry 2 -o /tmp/part.bin "$PAKS_URL/ucas.part$p" && [ -s /tmp/part.bin ]; then
+                cat /tmp/part.bin >> "$OUT"; rm -f /tmp/part.bin; ok=1; break
+              fi
+              echo "[retry] part $p attempt $a"; sleep 5
+            done
+            if [ "$ok" != "1" ]; then echo "[fatal] missing ucas.part$p"; exit 1; fi
+          done
+          for f in EmiliasPLAYROOM-Windows.utoc EmiliasPLAYROOM-Windows.pak global.ucas global.utoc; do
+            curl -fsSL --retry 3 -o "input/paks/$f" "$PAKS_URL/$f"
+          done
+          ls -l input/paks
+          du -sh input/paks
+          df -h /
+
+      - name: Build MorphDump
+        run: dotnet build cue4/tools/MorphDump/MorphDump.csproj -c Release -v minimal
+
+      - name: Run export
+        id: run
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p out
+          dotnet run --project cue4/tools/MorphDump/MorphDump.csproj -c Release --no-build -- \
+            input/paks "$USMAP" out "$MODE" "$LIMIT" "$FILTER" "$GAME" 2>&1 | tee out/console.txt
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "[counts] summary:"
+          grep -E '^\[(counts|bytes|cfg|exclude|keys|files|probe)' out/console.txt | head -80 || true
+          echo "exit=$code"
+          exit 0
+
+      - name: 清理 pak 释放磁盘
+        if: always()
+        run: |
+          rm -rf input || true
+          df -h /
+
+      - name: 分卷打包
+        if: always() && inputs.publish && steps.run.outputs.code == '0'
+        run: |
+          mkdir -p pkg
+          tar czf - -C out . | split -b 90m - "pkg/motion-${TAG}.tar.gz.part"
+          ( cd pkg && sha256sum * > SHA256SUMS.txt )
+          ls -l pkg
+          du -sh pkg
+
+      - name: 上传 Releases
+        if: always() && inputs.publish && steps.run.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" --repo "${{ github.repository }}" \
+            --title "morph ${MODE} #${GITHUB_RUN_NUMBER}" \
+            --notes "cloud unpack + morph target export (game=${GAME}, filter=${FILTER}, limit=${LIMIT})" || true
+          gh release upload "$TAG" pkg/* --repo "${{ github.repository }}" --clobber
+
+      - name: 保存日志与索引
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: morph-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            out/console.txt
+            out/run.log
+            out/morph_index.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: 结果判定
+        if: always()
+        run: |
+          code="${{ steps.run.outputs.code }}"
+          echo "export exit code: $code"
+          if [ "$code" = "0" ]; then exit 0; fi
+          if [ "$code" = "5" ] && [ "${{ inputs.fail_on_empty }}" = "false" ]; then echo "delta 全为 0，按配置不判失败"; exit 0; fi
+          echo "导出未产出 delta，请查看日志"; exit 1
