@@ -17,6 +17,9 @@ on:
       title:
         description: "页面标题"
         default: "Emilia's PLAYROOM · MorphTarget"
+      vr_tag:
+        description: "VR pak Release 标签（用于生成 vr/ 清单页，留空则跳过）"
+        default: "vr-paks-1"
 
 permissions:
   contents: read
@@ -52,6 +55,16 @@ jobs:
             --shard-bytes $((${{ inputs.shard_mb }} * 1000000)) \
             --max-bytes 1000000000 || true
 
+      - name: 下载 VR pak 清单（可选）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p vr
+          if [ -n "${{ inputs.vr_tag }}" ]; then
+            gh release download "${{ inputs.vr_tag }}" --pattern 'VR_PAK_MANIFEST.tsv' --dir vr --repo "${{ github.repository }}" || echo "未取到 VR 清单，跳过 vr/ 页面"
+          fi
+          ls -l vr || true
+
       - name: 构建本站点
         run: |
           python3 tools/build_site.py --src unpack --out site \
@@ -59,6 +72,9 @@ jobs:
             --shard-bytes $((${{ inputs.shard_mb }} * 1000000)) \
             --max-bytes 1000000000 \
             --title "${{ inputs.title }}" \
+            --vr-manifest vr/VR_PAK_MANIFEST.tsv \
+            --vr-tag "${{ inputs.vr_tag }}" \
+            --repo "${{ github.repository }}" \
             --template .github/pages/morph-viewer.html
 
       - name: 体积统计
