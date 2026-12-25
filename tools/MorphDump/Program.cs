@@ -77,6 +77,13 @@ internal static class Program
         if (limit > 0) keys = keys.Take(limit).ToList();
         Say("[keys] " + keys.Count);
 
+        if (mode == "list")
+        {
+            File.WriteAllLines(Path.Combine(outDir, "keys.txt"), keys);
+            Say("[list] wrote keys.txt lines=" + keys.Count);
+            return 0;
+        }
+
         var dataDir = Path.Combine(outDir, "data");
         Directory.CreateDirectory(dataDir);
 

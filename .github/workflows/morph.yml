@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "probe（只统计 delta 数量） | dump（导出全部 delta 二进制）"
+        description: "list（只列资产清单） | probe（只统计 delta 数量） | dump（导出全部 delta 二进制）"
         type: choice
         default: probe
-        options: [probe, dump]
+        options: [list, probe, dump]
       limit:
         description: "资产条数上限，0=全部"
         default: "0"
@@ -76,7 +76,15 @@ jobs:
           cp -r tools/MorphDump cue4/tools/MorphDump
           ls -l cue4/tools/MorphDump
 
+      - name: 缓存主包容器
+        id: pakcache
+        uses: actions/cache@v4
+        with:
+          path: input/paks
+          key: emilia-paks-20261222-ucas-v1
+
       - name: 下载主包分卷并重组 IoStore 容器
+        if: steps.pakcache.outputs.cache-hit != 'true'
         run: |
           mkdir -p input/paks
           OUT=input/paks/EmiliasPLAYROOM-Windows.ucas
@@ -106,7 +114,6 @@ jobs:
         id: run
         continue-on-error: true
         run: |
-          set -o pipefail
           mkdir -p out
           dotnet run --project cue4/tools/MorphDump/MorphDump.csproj -c Release --no-build -- \
             input/paks "$USMAP" out "$MODE" "$LIMIT" "$FILTER" "$GAME" 2>&1 | tee out/console.txt
@@ -116,12 +123,6 @@ jobs:
           grep -E '^\[(counts|bytes|cfg|exclude|keys|files|probe)' out/console.txt | head -80 || true
           echo "exit=$code"
           exit 0
-
-      - name: 清理 pak 释放磁盘
-        if: always()
-        run: |
-          rm -rf input || true
-          df -h /
 
       - name: 分卷打包
         if: always() && inputs.publish && steps.run.outputs.code == '0'
