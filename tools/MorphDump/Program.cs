@@ -347,10 +347,10 @@ internal static class Program
 
                                 if (count > 0) meshHasData = true;
 
-                                var maxIdx = -1;
+                                var maxIdx = -1L;
                                 for (var vi = 0; vi < count; vi++)
                                 {
-                                    var si = verts[vi].SourceIdx;
+                                    var si = (long)verts[vi].SourceIdx;
                                     if (si > maxIdx) maxIdx = si;
                                 }
                                 var meshVerts = li < lodVertexCountsRaw.Length ? lodVertexCountsRaw[li] : 0;
