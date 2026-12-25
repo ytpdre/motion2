@@ -141,7 +141,22 @@ internal static class Program
                     orphan.Clear();
                 }
                 if (orphan.Count > 0 && mode != "dump")
+                {
                     Say("[orphan] " + key + " n=" + orphan.Count + " bufLen=" + string.Join("/", packBufLen));
+                    for (var i1 = 0; i1 < meshExports.Count; i1++)
+                    {
+                        var lv1 = meshExports[i1].LODModels?.Select(x => x?.NumVertices ?? 0).ToArray() ?? Array.Empty<int>();
+                        Say("[dbg-mesh] " + key + " mesh" + i1 + " lods=" + (meshExports[i1].LODModels?.Length ?? -1) + " verts=" + string.Join("/", lv1) + " buf=" + packBufLen[i1]);
+                    }
+                    var nbvs = new List<string>();
+                    foreach (var om in orphan)
+                    {
+                        var t = -1;
+                        try { var pl1 = om.MorphLODModels; if (pl1 != null && pl1.Length > 0) t = pl1[0]?.NumBaseMeshVerts ?? -1; } catch { }
+                        nbvs.Add(om.Name + ":" + t);
+                    }
+                    Say("[dbg-nbv] " + key + " " + string.Join(" ", nbvs.Take(12)));
+                }
 
                 for (var meshIdx = 0; meshIdx < meshExports.Count; meshIdx++)
                 {
