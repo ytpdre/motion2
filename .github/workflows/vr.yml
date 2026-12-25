@@ -83,38 +83,45 @@ jobs:
           ls -l
           df -h /
 
-      - name: 逐卷解出 tar 层（每卷单独处理，不依赖拼接 gzip）
+      - name: 逐卷解出 tar 层并归并为完整 7z
         run: |
           mkdir -p parts
+          i=1
           for f in dl/VR.001.tgz dl/VR.002.tgz dl/VR.003.tgz; do
             echo "== $f"
+            mkdir -p "p$i"
             magic=$(head -c 2 "$f" | od -An -tx1 | tr -d ' \n')
+            ok=0
             if [ "$magic" = "1f8b" ]; then
-              if tar xzf "$f" -C parts; then echo "  gz-tar ok"; continue; fi
+              if tar xzf "$f" -C "p$i"; then ok=1; echo "  gz-tar ok"; fi
             fi
-            if tar xf "$f" -C parts 2>/dev/null; then echo "  plain-tar ok"; continue; fi
-            base=$(basename "$f" .tgz)
-            cp "$f" "parts/$base"
-            echo "  raw copy -> parts/$base"
+            if [ $ok -eq 0 ]; then
+              if tar xf "$f" -C "p$i" 2>/dev/null; then ok=1; echo "  plain-tar ok"; fi
+            fi
+            if [ $ok -eq 0 ]; then
+              cp "$f" "p$i/raw.bin"; echo "  raw copy"
+            fi
+            src=$(find "p$i" -type f | head -1)
+            echo "  content: $src ($(stat -c%s "$src") bytes)"
+            mv "$src" "parts/vol.$i"
+            rm -rf "p$i"
+            i=$((i+1))
           done
           ls -l parts
-          du -sh parts
+          cat parts/vol.1 parts/vol.2 parts/vol.3 > all.7z
+          ls -l all.7z
+          head -c 6 all.7z | od -An -tc
           df -h /
 
-      - name: 解 7z 分卷归档（带密码）
+      - name: 解 7z（带密码）
         run: |
-          AR=$(ls parts/*.001 2>/dev/null | head -1)
-          echo "[7z] $AR"
-          if [ -z "$AR" ]; then
-            echo "[fatal] 未找到 .001 分卷归档"
-            ls -la parts; exit 1
-          fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq p7zip-full >/dev/null
           mkdir -p game
-          7z x -y -p"${{ inputs.archive_password }}" -o"game" "$AR" | tail -40
+          7z x -y -p"${{ inputs.archive_password }}" -o"game" all.7z | tail -40
           echo "=== 顶层目录 ==="
-          find game -maxdepth 2 -type d | head -40
+          ls -la game | head -20
+          find game -maxdepth 3 -type d | head -40
           du -sh game
           df -h /
 
@@ -141,8 +148,8 @@ jobs:
       - name: 清理原始解包（仅保留 paks）
         if: always()
         run: |
-          du -sh game parts dl 2>/dev/null || true
-          rm -rf game parts dl
+          du -sh game parts dl all.7z 2>/dev/null || true
+          rm -rf game parts dl all.7z
           du -sh . ; df -h /
 
       - name: Clone CUE4Parse fork（morph 模式）
