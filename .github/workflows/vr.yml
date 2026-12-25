@@ -1,0 +1,203 @@
+name: VR (cloud unpack + clean + publish)
+
+run-name: vr ${{ inputs.mode }} #${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "scan（只解包出清单） | publish（解包 + 白名单清理 + 分卷上传） | morph（解包 + MorphTarget 导出 + 分卷上传）"
+        type: choice
+        default: scan
+        options: [scan, publish, morph]
+      limit:
+        description: "morph 模式的资产条数上限，0=全部"
+        default: "0"
+      filter:
+        description: "morph 模式的路径子串过滤，留空=全部"
+        default: ""
+      game:
+        description: "EGame"
+        default: GAME_UE5_1
+      archive_password:
+        description: "7z 密码（默认取 Release 说明里的完整网址）"
+        default: "https://t.me/HYCF001"
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  CUE4PARSE_SKIP_NATIVE: "1"
+  GH_BASE: https://github.com/ytpdre/usmap-dump/releases/download
+  A00: tg-archive00
+  A01: tg-archive1
+  A02: tg-archive2
+  F001A: 2854634039_101_6955_.Emilia.s_PLAYROOM_Build_12645272_1_5_.+VR.CV.001.tgz
+  F002A: 2854634039_105_6955_.Emilia.s_PLAYROOM_Build_12645272_1_5_.+VR.CV.002.tgz
+  F003: 2854634039_106_6955_.Emilia.s_PLAYROOM_Build_12645272_1_5_.+VR.CV.003
+  MODE: ${{ inputs.mode }}
+  TAG: vr-${{ inputs.mode }}-${{ github.run_number }}
+
+concurrency:
+  group: vr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 释放磁盘
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android /opt/microsoft \
+                      /usr/share/dotnet/sdk/*/FSharp /usr/share/swift /opt/az 2>/dev/null || true
+          df -h /
+
+      - name: 下载 VR 分卷
+        run: |
+          mkdir -p dl
+          for u in \
+            "$GH_BASE/$A00/$F001A.part000" "$GH_BASE/$A00/$F001A.part001" \
+            "$GH_BASE/$A02/$F002A.part000" "$GH_BASE/$A02/$F002A.part001" \
+            "$GH_BASE/$A01/$F003" ; do
+              curl -fL --retry 3 --max-time 1800 --progress-bar -O --output-dir dl "$u" || { echo "[fatal] download failed: $u"; exit 1; }
+          done
+          ls -l dl
+          du -sh dl
+          df -h /
+
+      - name: 拼装分卷
+        run: |
+          cd dl
+          cat "$F001A.part000" "$F001A.part001" > VR.001.tgz
+          cat "$F002A.part000" "$F002A.part001" > VR.002.tgz
+          mv "$F003" VR.003.tgz
+          rm -f "$F001A.part000" "$F001A.part001" "$F002A.part000" "$F002A.part001"
+          ls -l
+          du -sh .
+          df -h /
+
+      - name: 解出 tar/tgz 层
+        run: |
+          mkdir -p ext
+          cd dl
+          # 先尝试整体拼接，再尝试逐卷解压
+          cat VR.001.tgz VR.002.tgz VR.003.tgz > VR.all.tgz
+          if tar tzf VR.all.tgz >/dev/null 2>&1; then
+            echo "[mode] concat archive ok"
+            tar xzf VR.all.tgz -C ../ext
+          else
+            echo "[mode] per-part extract"
+            for p in VR.001.tgz VR.002.tgz VR.003.tgz; do
+              echo "== $p"
+              tar xzf "$p" -C ../ext 2>&1 | tail -5 || tar xf "$p" -C ../ext || echo "[warn] $p extract failed"
+            done
+          fi
+          cd ..
+          ls -la ext | head -20
+          find ext -maxdepth 3 -type f | head -20
+          du -sh ext
+          df -h /
+
+      - name: 解 7z（带密码）
+        run: |
+          find ext -name '*.7z' -o -name '*.7z.001' | head -10
+          AR=$(find ext -name '*.7z' -o -name '*.7z.001' | head -1)
+          echo "[7z] $AR"
+          if [ -z "$AR" ]; then echo "[fatal] no 7z archive found"; exit 1; fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full >/dev/null
+          mkdir -p game
+          7z x -y -p"${{ inputs.archive_password }}" -o"game" "$AR" 2>&1 | tail -30
+          echo "=== game tree ==="
+          find game -maxdepth 2 -type d | head -40
+          du -sh game
+          df -h /
+
+      - name: 自动清理无关内容（.net / Android 等）并只保留 pak
+        run: |
+          mkdir -p paks
+          EXCL='/.net/|/Android/|/Linux/|/IOS/|/Mac/|/PS4/|/PS5/|/Switch/|/XboxOne/|/Scarlett/|/Binaries/|DotNet|Mono|StarterContent|/Movies/'
+          find game -type f \( -iname '*.ucas' -o -iname '*.utoc' -o -iname '*.pak' \) | \
+            grep -Ev "$EXCL" | while read -r f; do
+              d="paks/$(dirname "${f#game/}")"
+              mkdir -p "$d"
+              cp -a "$f" "$d/"
+            done
+          echo "=== paks ==="
+          find paks -type f | sort | head -50
+          find paks -type f | wc -l
+          du -sh paks
+          find paks -type f -printf '%s\t%p\n' | sort -rn > VR_PAK_MANIFEST.tsv
+          head -20 VR_PAK_MANIFEST.tsv
+          df -h /
+
+      - name: 释放解包中间物
+        run: |
+          rm -rf ext dl game
+          df -h /
+
+      - name: Build MorphDump
+        if: inputs.mode == 'morph'
+        run: |
+          git clone --depth 1 -b diag-bindings https://github.com/ytpdre/CUE4Parse.git cue4
+          rm -rf cue4/tools/MorphDump
+          cp -r tools/MorphDump cue4/tools/MorphDump
+          dotnet build cue4/tools/MorphDump/MorphDump.csproj -c Release -v minimal
+
+      - name: Run MorphDump on VR paks
+        id: run
+        if: inputs.mode == 'morph'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p out
+          dotnet run --project cue4/tools/MorphDump/MorphDump.csproj -c Release --no-build -- \
+            paks cue4/Mappings/MyProject-5.0.0-16433597.usmap out dump "${{ inputs.limit }}" "${{ inputs.filter }}" "${{ inputs.game }}" 2>&1 | tee out/console.txt
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          grep -E '^\[(counts|bytes|cfg|exclude|keys|files)' out/console.txt | head -40 || true
+          exit 0
+
+      - name: 分卷打包
+        if: always() && (inputs.mode == 'publish' || (inputs.mode == 'morph' && steps.run.outputs.code == '0'))
+        run: |
+          mkdir -p pkg
+          EXTRA=""
+          if [ -d out ]; then EXTRA="out"; fi
+          tar czf - -C . paks VR_PAK_MANIFEST.tsv $EXTRA | split -b 90m - "pkg/motion-${TAG}.tar.gz.part"
+          ( cd pkg && sha256sum * > SHA256SUMS.txt )
+          ls -l pkg
+          du -sh pkg
+          df -h /
+
+      - name: 上传 Releases
+        if: always() && (inputs.mode == 'publish' || (inputs.mode == 'morph' && steps.run.outputs.code == '0'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" --repo "${{ github.repository }}" \
+            --title "VR ${MODE} #${GITHUB_RUN_NUMBER}" \
+            --notes "VR paks unpacked from tg-archive00/1/2, cleaned (.net/Android and other unused platforms removed)" || true
+          gh release upload "$TAG" pkg/* --repo "${{ github.repository }}" --clobber
+
+      - name: 保存清单与日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vr-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            VR_PAK_MANIFEST.tsv
+            out/console.txt
+            out/run.log
+          if-no-files-found: warn
+          retention-days: 14
