@@ -25,6 +25,9 @@ on:
       tag:
         description: "Release 标签"
         default: "vr-paks-1"
+      split_mb:
+        description: "分卷大小（MB），须小于 2048"
+        default: "1900"
 
 permissions:
   contents: write
@@ -177,10 +180,11 @@ jobs:
         if: inputs.mode == 'publish' || inputs.mode == 'morph'
         run: |
           mkdir -p pkg
+          SPLIT=$(( ${{ inputs.split_mb }} * 1024 * 1024 ))
           if [ "${{ inputs.mode }}" = "morph" ]; then
-            tar czf - paks VR_PAK_MANIFEST.tsv out | split -b 90m -d -a 3 "pkg/${{ inputs.tag }}.tar.gz.part"
+            tar cf - paks VR_PAK_MANIFEST.tsv out | split -b "$SPLIT" -d -a 3 "pkg/${{ inputs.tag }}.tar.part"
           else
-            tar czf - paks VR_PAK_MANIFEST.tsv | split -b 90m -d -a 3 "pkg/${{ inputs.tag }}.tar.gz.part"
+            tar cf - paks VR_PAK_MANIFEST.tsv | split -b "$SPLIT" -d -a 3 "pkg/${{ inputs.tag }}.tar.part"
           fi
           cd pkg && sha256sum * > SHA256SUMS.txt && cd ..
           ls -l pkg | head -40
@@ -196,6 +200,7 @@ jobs:
               --notes "VR pak 云端解包产物（已剔除 .net/Android 等无关内容）"
           fi
           gh release upload "${{ inputs.tag }}" pkg/* --clobber --repo "${{ github.repository }}"
+          gh release upload "${{ inputs.tag }}" VR_PAK_MANIFEST.tsv --clobber --repo "${{ github.repository }}"
           gh release view "${{ inputs.tag }}" --json assets --jq '.assets[] | "\(.name) \(.size)"'
 
       - name: 保存清单与日志
