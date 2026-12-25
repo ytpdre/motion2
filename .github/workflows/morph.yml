@@ -151,6 +151,7 @@ jobs:
           path: |
             out/console.txt
             out/run.log
+            out/keys.txt
             out/morph_index.json
           if-no-files-found: warn
           retention-days: 14
