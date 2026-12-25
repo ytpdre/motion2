@@ -191,7 +191,33 @@ internal static class Program
                         if (true)
                         {
                             var morph = morphList[mi];
-                            var lods = morph.MorphLODModels ?? Array.Empty<FMorphTargetLODModel>();
+                            var plainLods = morph.MorphLODModels ?? Array.Empty<FMorphTargetLODModel>();
+                            var lodAccum = new List<FMorphTargetLODModel>();
+                            for (var li = 0; li < 8; li++)
+                            {
+                                if (morph.TryGetCompressedLODModel(li, out var cm))
+                                {
+                                    try
+                                    {
+                                        lodAccum.Add(new FMorphTargetLODModel(Array.Empty<int>(), cm.PackedDeltaHeaders,
+                                            cm.PackedDeltaData, cm.PositionPrecision, cm.TangentPrecision));
+                                    }
+                                    catch (Exception ce)
+                                    {
+                                        if (probeLines.Count < 400) probeLines.Add("[cm-err] " + key + " m" + mi + " l" + li + " " + ce.GetType().Name + ": " + ce.Message);
+                                    }
+                                }
+                                else if (li < plainLods.Length)
+                                {
+                                    lodAccum.Add(plainLods[li]);
+                                }
+                                else
+                                {
+                                    break;
+                                }
+                            }
+                            if (lodAccum.Count == 0 && plainLods.Length > 0) lodAccum.AddRange(plainLods);
+                            var lods = lodAccum.ToArray();
                             if (probeLines.Count < 400 && mode != "dump")
                                 probeLines.Add($"[probe] {key} morph#{mi} '{morphName}' lods={lods.Length} " +
                                                string.Join(",", lods.Select(x => x?.Vertices?.Length ?? 0)));

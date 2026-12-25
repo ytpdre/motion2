@@ -1,19 +1,22 @@
-name: Deploy site (Pages)
+name: Publish Pages (motionN)
 
-run-name: deploy ${{ inputs.tag }}
+run-name: publish part${{ inputs.part }} from ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release 标签（morph 导出的分卷包），例如 morph-dump-3"
-        default: ""
+        description: "Release 标签（含 *tar.gz.part* 与 SHA256SUMS.txt）"
+        required: true
+      part:
+        description: "只部署第 N 个分片（1..site 数）"
+        default: "1"
+      shard_mb:
+        description: "每个分片站点的目标体积（MB），建议 850"
+        default: "850"
       title:
-        description: "站点标题"
+        description: "页面标题"
         default: "Emilia's PLAYROOM · MorphTarget"
-      max_mb:
-        description: "单站体积上限（MB），超过的部分留给 motion3/motion4"
-        default: "900"
 
 permissions:
   contents: read
@@ -27,65 +30,53 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
       - name: 下载 Release 分卷
-        if: inputs.tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p dl unpack
-          if ! gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" \
-                 --pattern '*tar.gz.part*' --pattern 'SHA256SUMS.txt' --dir dl; then
-            echo "[fatal] 下载失败，检查标签是否存在"; exit 1
-          fi
-          ls -l dl | head -20
-          du -sh dl
-          cat dl/*.part* | tar xz -C unpack
-          ls -la unpack | head -20
+          gh release download "${{ inputs.tag }}" --pattern '*tar.gz.part*' --dir dl --repo "${{ github.repository }}"
+          gh release download "${{ inputs.tag }}" --pattern 'SHA256SUMS.txt' --dir dl --repo "${{ github.repository }}" || true
+          ls -l dl | head
+          cat dl/*.tar.gz.part* > all.tar.gz
+          tar xzf all.tar.gz -C unpack
+          ls unpack
           du -sh unpack
-          df -h /
 
-      - name: 生成本站页面
-        if: inputs.tag != ''
+      - name: 规划分片
+        run: |
+          python3 tools/build_site.py --src unpack --out site --part 1 --list-parts \
+            --shard-bytes $((${{ inputs.shard_mb }} * 1000000)) \
+            --max-bytes 1000000000 || true
+
+      - name: 构建本站点
         run: |
           python3 tools/build_site.py --src unpack --out site \
+            --part ${{ inputs.part }} \
+            --shard-bytes $((${{ inputs.shard_mb }} * 1000000)) \
+            --max-bytes 1000000000 \
             --title "${{ inputs.title }}" \
-            --max-bytes $(( ${{ inputs.max_mb }} * 1000000 )) \
             --template .github/pages/morph-viewer.html
+
+      - name: 体积统计
+        run: |
           du -sh site
-          ls site | head -10
           python3 - <<'PY'
           import json,os
-          d=json.load(open('site/index.json',encoding='utf-8'))
-          print('[site] selected',d['selected'],'skipped',d['skipped'],'morphs',sum(len(m['morphs']) for m in d['meshes']))
-          tot=sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk('site') for f in fs)
-          print('[site] total bytes',tot, round(tot/1048576,1),'MB')
+          i=json.load(open('site/index.json'))
+          print('[site] part',i.get('part'),'/',i.get('siteCount'),'meshes',len(i['meshes']))
+          print('[site] bytes',sum(os.path.getsize(os.path.join(r,f)) for r,_,fs in os.walk('site') for f in fs))
           PY
 
-      - name: 首页兜底（无数据时）
-        if: inputs.tag == ''
-        run: |
-          mkdir -p site
-          cat > site/index.html <<'EOF'
-          <!doctype html><meta charset="utf-8"><title>motion2</title>
-          <body style="background:#0e1116;color:#e6edf3;font-family:sans-serif;padding:40px">
-          <h1>motion2</h1>
-          <p>尚未部署数据。请运行 <b>Morph (cloud unpack + export)</b> 生成 Release，再运行 <b>Deploy site (Pages)</b> 并填入该 Release 标签。</p>
-          </body>
-          EOF
-          touch site/.nojekyll
-
       - uses: actions/configure-pages@v5
-
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
-
       - id: deployment
         uses: actions/deploy-pages@v4
 
-      - name: 输出访问地址
+      - name: 结果
         run: echo "site_url ${{ steps.deployment.outputs.page_url }}"
